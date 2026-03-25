@@ -111,6 +111,23 @@ class MLP(nn.Module):
         x = self.dropout(x)
         return x
 
+class FullAttentionResidual(nn.Module):
+    def __init__(self, d_model):
+        super().__init__()
+        self.w_l = nn.Parameter(torch.zeros(d_model))
+        self.rmsnorm = nn.RMSNorm(d_model)
+
+    def forward(self, previous_states):
+        stacked_states = torch.stack(previous_states, dim=2)
+        normalized_states = self.rmsnorm(stacked_states)
+
+        scores = torch.einsum('bsnd,d->bsn', normalized_states, self.w_l)
+        alphas = F.softmax(scores, dim=-1).unsqueeze(-1)
+
+        h_l = torch.sum(alphas * stacked_states, dim=2)
+
+        return h_l
+
 class Block(nn.Module):
 
     def __init__(self, config):
@@ -119,8 +136,10 @@ class Block(nn.Module):
         self.attn = CausalSelfAttention(config)
         self.ln_2 = LayerNorm(config.n_embd, bias=config.bias)
         self.mlp = MLP(config)
+        self.res = FullAttentionResidual(config.n_embd)
 
-    def forward(self, x):
+    def forward(self, prev_states):
+        x = self.res(prev_states)
         x = x + self.attn(self.ln_1(x))
         x = x + self.mlp(self.ln_2(x))
         return x
@@ -197,9 +216,10 @@ class GPT(nn.Module):
         tok_emb = self.transformer.wte(idx) # token embeddings of shape (b, t, n_embd)
         pos_emb = self.transformer.wpe(pos) # position embeddings of shape (t, n_embd)
         x = self.transformer.drop(tok_emb + pos_emb)
+        prev_states = [x]
         for block in self.transformer.h:
-            x = block(x)
-        x = self.transformer.ln_f(x)
+            prev_states.append(block(prev_states))
+        x = self.transformer.ln_f(prev_states[-1])
 
         if targets is not None:
             # if we are given some desired targets also calculate the loss
